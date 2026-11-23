@@ -792,6 +792,9 @@ pub fn doctor() -> Result<()> {
     if let Some(t) = store.pending_next() {
         println!("  NetBootyNext:  {t} (pending one-shot request)");
     }
+    if let Some(t) = store.last_booted() {
+        println!("  Last booted:   {t}");
+    }
     if let Some(n) = store.net_status() {
         println!("  Last network:  {n}");
     }

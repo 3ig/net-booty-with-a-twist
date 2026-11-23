@@ -12,6 +12,7 @@ mod bootvars;
 mod device;
 mod entropy;
 mod guard;
+mod last;
 mod menu;
 mod net;
 mod oneshot;
@@ -157,6 +158,8 @@ fn decide(cfg: &Config, resolved: &[Option<Resolved>]) -> Choice {
         .map(|(i, t)| menu::Item { name: &t.name, hotkey: t.hotkey, available: available(i) })
         .collect();
     let pending = request.map(|i| cfg.targets[i].name.as_str());
+    // What the server's "last booted" choice means here.
+    let last = last::get().and_then(|n| cfg.target_index(&n));
     let auto_hint = match cfg.default {
         Some(i) => alloc::format!("default {}", cfg.targets[i].name),
         None => String::from("default: next firmware boot entry"),
@@ -171,6 +174,10 @@ fn decide(cfg: &Config, resolved: &[Option<Resolved>]) -> Choice {
             let server = q.answer().map(|r| match r {
                 proto::Reply::Target(t) => t.clone(),
                 proto::Reply::NoPreference => String::from("no preference"),
+                proto::Reply::LastBooted => match last {
+                    Some(i) => alloc::format!("{}, last booted", cfg.targets[i].name),
+                    None => String::from("last booted"),
+                },
             });
             Some(menu::NetUpdate { line, server })
         };
@@ -213,6 +220,17 @@ fn decide(cfg: &Config, resolved: &[Option<Resolved>]) -> Choice {
                 return Choice::Target(i);
             }
             _ => println!("NETBOOTY: server chose {name}, which is not available here"),
+        },
+        Some(proto::Reply::LastBooted) => match last {
+            Some(i) if available(i) => {
+                println!("NETBOOTY: decision=network target={} (last booted)", cfg.targets[i].name);
+                return Choice::Target(i);
+            }
+            Some(i) => println!(
+                "NETBOOTY: server chose the last booted {}, which is not available here",
+                cfg.targets[i].name
+            ),
+            None => println!("NETBOOTY: server chose the last booted target, but none is recorded yet"),
         },
         Some(proto::Reply::NoPreference) => println!("NETBOOTY: server has no preference"),
         None => {}
@@ -289,6 +307,7 @@ fn main() -> Status {
     };
     let Some(r) = resolved[idx].as_ref() else { return EXIT_STATUS };
 
+    last::set(&cfg.targets[idx].name);
     guard::stamp(r.num);
     if let Err(e) = bootvars::set_boot_next(r.num) {
         println!("NETBOOTY: setting BootNext failed: {:?}", e.status());

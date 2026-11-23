@@ -145,7 +145,8 @@ def test_pair_approve_choose_once(app):
 
     assert b.api("POST", f"/api/requests/{CID}/approve", {"name": "zaqbox", "targets": ["windows", "linux"]})[0] == 200
     s = state(tmp)
-    assert s["clients"][CID] == {"name": "zaqbox", "targets": ["windows", "linux"], "choice": None, "once": None}
+    # A new PC boots what it booted last.
+    assert s["clients"][CID] == {"name": "zaqbox", "targets": ["windows", "linux"], "choice": "@last", "once": None}
 
     b.api("POST", f"/api/pcs/{CID}/choice", {"target": "windows"})
     assert state(tmp)["clients"][CID]["choice"] == "windows"
@@ -158,6 +159,13 @@ def test_pair_approve_choose_once(app):
     assert b.api("GET", "/api/state")[1]["pcs"][0]["once"] == "linux"
     b.api("POST", f"/api/pcs/{CID}/once", {"target": None})  # cancel
     assert state(tmp)["clients"][CID]["once"] is None
+
+    # "Last booted" works for the choice and the one-shot.
+    assert b.api("POST", f"/api/pcs/{CID}/choice", {"target": "@last"})[0] == 200
+    assert b.api("POST", f"/api/pcs/{CID}/once", {"target": "@last"})[0] == 200
+    pc = b.api("GET", "/api/state")[1]["pcs"][0]
+    assert pc["choice"] == "@last" and pc["once"] == "@last"
+    assert b.api("POST", f"/api/pcs/{CID}/once", {"target": "@other"})[0] == 400
 
     _, txt = b.get("/pairing.txt")
     assert txt.strip() == "netbooty-pair:1:47000:KEY:10.0.0.5"
@@ -173,10 +181,10 @@ def test_edit_pc(app):
     c = state(tmp)["clients"][CID]
     assert c["name"] == "gamingpc" and c["targets"] == ["windows", "linux"] and c["choice"] == "linux"
 
-    # Dropping a target clears the choice / one-shot that used it.
+    # Dropping a target turns a choice of it into "last booted" and clears a one-shot of it.
     assert api(base, "POST", "/api/pcs/gamingpc", {"targets": ["windows", "fedora"]})[0] == 200
     c = state(tmp)["clients"][CID]
-    assert c["targets"] == ["windows", "fedora"] and c["choice"] is None and c["once"]["target"] == "windows"
+    assert c["targets"] == ["windows", "fedora"] and c["choice"] == "@last" and c["once"]["target"] == "windows"
     api(base, "POST", "/api/pcs/gamingpc", {"targets": ["fedora"]})
     assert state(tmp)["clients"][CID]["once"] is None
 

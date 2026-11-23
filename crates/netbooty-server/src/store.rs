@@ -21,7 +21,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 use netbooty_cfg::pairing::{Pairing, b64_encode, fingerprint};
-use netbooty_cfg::proto;
+use netbooty_cfg::proto::{self, LAST_BOOTED};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -48,7 +48,8 @@ pub struct Client {
     pub name: String,
     #[serde(default)]
     pub targets: Vec<String>,
-    /// Persistent choice; `None` = no preference (the PC boots its default).
+    /// Persistent choice: a target, [`LAST_BOOTED`], or `None` = no preference
+    /// (the PC boots its default).
     #[serde(default)]
     pub choice: Option<String>,
     #[serde(default)]
@@ -56,6 +57,14 @@ pub struct Client {
     /// For Wake-on-LAN; learned and edited by the web app.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mac: Option<String>,
+}
+
+impl Client {
+    /// A newly approved PC boots what it booted last (on its first boot with
+    /// NetBooty: its own default).
+    pub fn new(name: String, targets: Vec<String>) -> Self {
+        Self { name, targets, choice: Some(LAST_BOOTED.into()), ..Self::default() }
+    }
 }
 
 /// Written by the web app / CLI.

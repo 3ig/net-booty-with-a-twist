@@ -4,6 +4,7 @@
 
 const POLL_MS = 5000;
 const DIRTY_MS = 60000; // a card with unsaved edits is left alone this long
+const LAST_BOOTED = "@last"; // "boot what it booted last"; the PC remembers that itself
 
 let state = null;
 const $ = (id) => document.getElementById(id);
@@ -34,6 +35,7 @@ function ago(ts) {
 }
 
 const splitTargets = (s) => s.split(/[\s,]+/).filter(Boolean);
+const targetLabel = (t) => (t === LAST_BOOTED ? "last booted" : t);
 
 function toast(msg, error) {
   const t = h("div", { class: error ? "toast error" : "toast", role: error ? "alert" : "status" }, msg);
@@ -140,6 +142,7 @@ function subline(pc) {
   switch (p.state) {
     case "on":
       if (p.running === null) out.push("running: unknown (did not ask the server this boot)");
+      else if (p.running === LAST_BOOTED) out.push(`probably running what it booted before (booted ${ago(p.asked_at)})`);
       else out.push(`probably running ${p.running || "its own default"} (booted ${ago(p.asked_at)})`);
       if (p.os_hint) out.push(`replies like ${p.os_hint}`);
       break;
@@ -169,26 +172,28 @@ function pcCard(pc) {
   const id = pc.id;
   const path = `/pcs/${encodeURIComponent(id)}`;
   const k = (s) => `${id}:${s}`;
+  const none = (text, attrs) => h("option", { value: "", ...attrs }, text);
   const opts = (selected, first) => [
-    h("option", { value: "" }, first),
-    ...pc.targets.map((t) => h("option", { value: t, selected: t === selected }, t)),
+    first,
+    ...[...pc.targets, LAST_BOOTED].map((t) => h("option", { value: t, selected: t === selected }, targetLabel(t))),
   ];
   const [pillClass, pillText] = PILLS[pc.power.state] || ["off", "… Checking"];
 
+  // Always a definite choice; a PC without one (set over the API or CLI) shows a placeholder.
   const boots = h("select", {
     "data-k": k("boots"), "aria-label": `What ${pc.name} boots`,
-    onchange: (e) => act(e.target, "POST", `${path}/choice`, { target: e.target.value || null },
-      `${pc.name} boots ${e.target.value || "its own default"}`),
-  }, opts(pc.choice, "its own default"));
+    onchange: (e) => act(e.target, "POST", `${path}/choice`, { target: e.target.value },
+      `${pc.name} boots ${targetLabel(e.target.value)}`),
+  }, opts(pc.choice, pc.choice ? null : none("not set", { disabled: true, selected: true })));
 
   const once = h("select", {
     "data-k": k("once"), "aria-label": `What ${pc.name} boots next time only`, class: pc.once ? "pending" : null,
     onchange: (e) => act(e.target, "POST", `${path}/once`, { target: e.target.value || null },
-      e.target.value ? `${pc.name} boots ${e.target.value} next time` : "One-time choice cancelled"),
-  }, opts(pc.once, "no one-time choice"));
+      e.target.value ? `${pc.name} boots ${targetLabel(e.target.value)} next time` : "One-time choice cancelled"),
+  }, opts(pc.once, none("no one-time choice")));
 
   const wakeTarget = h("select", { "data-k": k("wake-target"), "data-dirty": true, "aria-label": "Wake into" },
-    opts(null, "its usual choice"));
+    opts(null, none("its usual choice")));
   const wake = h("button", {
     "data-k": k("wake"),
     onclick: (e) => act(e.target, "POST", `${path}/wake`, { target: wakeTarget.value || null },
@@ -205,7 +210,7 @@ function pcCard(pc) {
     placeholder: "learned when seen on", autocomplete: "off", spellcheck: "false", "aria-label": "MAC address" });
   const saveMac = h("button", { "data-k": k("save-mac") }, "Save");
   const seen = pc.last_seen
-    ? `Last asked ${ago(pc.last_seen)} from ${pc.from}, answered ${pc.last_answer || "no preference"}.`
+    ? `Last asked ${ago(pc.last_seen)} from ${pc.from}, answered ${targetLabel(pc.last_answer) || "no preference"}.`
     : "Has not asked the server yet.";
 
   return h("article", { class: "card", "data-key": "pc:" + id },

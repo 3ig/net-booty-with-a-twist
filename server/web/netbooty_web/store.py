@@ -23,6 +23,8 @@ VERSION = 1
 NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,15}$")
 MAC_RE = re.compile(r"^[0-9a-f]{12}$")
 ONCE_GRACE_SECS = 60
+# Choice "boot what the PC booted last"; the PC remembers that itself.
+LAST_BOOTED = "@last"
 
 
 class StateError(ValueError):
@@ -128,6 +130,8 @@ class Store:
     # --- changes -----------------------------------------------------------
 
     def _check_target(self, client: dict, target: str) -> None:
+        if target == LAST_BOOTED:
+            return
         if not valid_name(target):
             raise StateError(f"invalid target name {target!r}")
         targets = client.get("targets") or []
@@ -187,14 +191,15 @@ class Store:
 
         def fn(s):
             self._check_pc(s, cid, name, targets)
-            s["clients"][cid] = {"name": name, "targets": targets, "choice": None, "once": None}
+            s["clients"][cid] = {"name": name, "targets": targets, "choice": LAST_BOOTED, "once": None}
             if cid in s["dismissed"]:
                 s["dismissed"].remove(cid)
         self.update(fn)
 
     def edit(self, cid: str, name: str | None = None, targets: list[str] | None = None) -> None:
-        """Rename a PC and/or replace its targets. A choice or pending one-shot
-        for a target that is no longer offered is cleared."""
+        """Rename a PC and/or replace its targets. A choice of a target that is
+        no longer offered becomes "last booted"; such a pending one-shot is
+        cleared."""
         def fn(s):
             c = s["clients"].get(cid)
             if c is None:
@@ -204,9 +209,9 @@ class Store:
             self._check_pc(s, cid, new_name, new_targets)
             c["name"], c["targets"] = new_name, new_targets
             if new_targets:  # no targets: any target is allowed
-                keep = {t.lower() for t in new_targets}
+                keep = {t.lower() for t in new_targets} | {LAST_BOOTED}
                 if c.get("choice") and c["choice"].lower() not in keep:
-                    c["choice"] = None
+                    c["choice"] = LAST_BOOTED
                 if c.get("once") and c["once"]["target"].lower() not in keep:
                     c["once"] = None
         self.update(fn)

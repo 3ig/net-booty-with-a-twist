@@ -194,6 +194,12 @@ mod tests {
         let s = &status.clients[&hex(&cid)];
         assert_eq!(s.last_answer, "windows");
         assert_eq!(s.once_served.as_ref().unwrap().id, "x");
+        // A newly approved PC is told to boot what it booted last.
+        st.clients.insert(hex(&cid), Client::new("pc".into(), vec!["windows".into()]));
+        store.save_state(&st).unwrap();
+        handle_request(&store, &server, from, &cid, &[2; 16]).unwrap();
+        let n = client.recv(&mut buf).unwrap();
+        assert_eq!(proto::verify(&buf[..n], &cid, &[[2; 16]], &keys), Some(proto::Reply::LastBooted));
         // A pairing code from this store verifies too.
         let code = store.publish(47000, None, false).unwrap().pairing_code;
         assert_eq!(Pairing::decode(&code).unwrap().keys, keys);

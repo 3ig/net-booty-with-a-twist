@@ -425,6 +425,7 @@ impl Query {
                 match reply {
                     proto::Reply::Target(t) => format!("server {}: {t}", ip(*from)),
                     proto::Reply::NoPreference => format!("server {}: no preference", ip(*from)),
+                    proto::Reply::LastBooted => format!("server {}: last booted", ip(*from)),
                 }
             }
         };
@@ -468,8 +469,8 @@ impl Query {
                     None
                 }
             },
-            Some(proto::Reply::NoPreference) => {
-                Some(Outcome::Answer { from, reply: proto::Reply::NoPreference })
+            Some(reply @ (proto::Reply::NoPreference | proto::Reply::LastBooted)) => {
+                Some(Outcome::Answer { from, reply })
             }
             None => {
                 self.rejected += 1;

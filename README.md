@@ -152,11 +152,19 @@ the PC. Approve it under *New PCs* on the **Pair** tab (the tab shows how many
 are waiting), then choose what it boots on the **PCs** tab. Changes save as you
 pick them:
 
-- **Boots**: the persistent choice, or *its own default*.
-- **Next boot only**: boot a target on the next boot only, then go back to the
-  choice.
+- **Boots**: what the PC boots by default: one of its targets, or *last
+  booted*. A newly approved PC starts on *last booted*.
+- **Next boot only**: boot a target (or *last booted*) on the next boot only,
+  then go back to the choice.
 - **Settings** (on each PC): rename it, change its targets, set its MAC
   address, or remove it.
+
+*Last booted* means the OS NetBooty started last time, however it was chosen
+(menu pick, OS request, server or default); NetBooty keeps it in the PC's
+NVRAM (`NetBootyLast`, shown by `netbooty-setup doctor`). OSes started by
+other means, such as the firmware's boot menu, do not count. With nothing
+recorded yet, the PC boots its own default. It needs a NetBooty built with
+this feature: older ones reject that answer and boot their default.
 
 Security: NetBooty only acts on replies signed by the paired key, for its own
 client ID and a fresh nonce from this boot. Anyone else on the LAN can at most
@@ -164,14 +172,15 @@ make it fall back to its default. Unapproved PCs get no answer.
 
 **Without the web app** (`docker compose exec netbooty netbooty-server …`):
 `status`, `client list`, `client approve <id|hostname> --name pc`,
-`set <pc> <target|none>`, `next <pc> <target>`, `pair`.
+`set <pc> <target|last|none>` (`none`: the PC boots its own default),
+`next <pc> <target|last>`, `pair`.
 
 **API** (`Authorization: Bearer $NETBOOTY_API_TOKEN`, or a login session):
 
 ```bash
 curl -H "Authorization: Bearer $TOKEN" http://server:8470/api/state
 curl -H "Authorization: Bearer $TOKEN" -d '{"target":"windows"}' http://server:8470/api/pcs/gamingpc/once
-curl -H "Authorization: Bearer $TOKEN" -d '{"target":null}'      http://server:8470/api/pcs/gamingpc/choice
+curl -H "Authorization: Bearer $TOKEN" -d '{"target":"@last"}'   http://server:8470/api/pcs/gamingpc/choice
 curl -H "Authorization: Bearer $TOKEN" -d '{"target":"linux"}'   http://server:8470/api/pcs/gamingpc/wake
 curl -H "Authorization: Bearer $TOKEN" -d '{"mac":"aa:bb:cc:dd:ee:ff"}' http://server:8470/api/pcs/gamingpc/mac
 curl -H "Authorization: Bearer $TOKEN" -d '{"name":"bigrig","targets":["windows","linux"]}' http://server:8470/api/pcs/gamingpc
@@ -185,8 +194,8 @@ shows what it is *probably* running: what the server answered when it booted,
 if it asked during this power-on (a menu pick or OS request on the PC is not
 seen), plus a hint from the ping's TTL (Windows replies with 128, Linux with 64).
 
-When a PC is off, *Wake into* sets a one-time choice (or keeps its usual one)
-and sends a Wake-on-LAN packet. NetBooty then asks the server and boots that OS.
+When a PC is off, *Wake into* sets a one-time choice (a target or *last
+booted*, or keeps its usual one) and sends a Wake-on-LAN packet. NetBooty then asks the server and boots that OS.
 The server learns the PC's MAC address the first time it sees it on; you can
 also enter it under the PC's *Settings*.
 

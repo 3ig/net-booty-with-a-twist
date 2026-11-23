@@ -8,7 +8,7 @@ use std::process::Command;
 use anyhow::{Context, Result, bail};
 use netbooty_cfg::config::name_bytes;
 use netbooty_cfg::loadopt::{LoadOption, boot_var_number};
-use netbooty_cfg::{VAR_NEXT, VENDOR_GUID};
+use netbooty_cfg::{VAR_LAST, VAR_NEXT, VENDOR_GUID};
 
 const GLOBAL_GUID: &str = "8be4df61-93ca-11d2-aa0d-00e098032b8c";
 const NV_BS_RT: u32 = 0x7;
@@ -58,7 +58,16 @@ impl Store {
 
     /// Target name of a pending NetBootyNext request.
     pub fn pending_next(&self) -> Option<String> {
-        let data = std::fs::read(self.next_path()).ok()?;
+        self.name_var(VAR_NEXT)
+    }
+
+    /// Target NetBooty last started.
+    pub fn last_booted(&self) -> Option<String> {
+        self.name_var(VAR_LAST)
+    }
+
+    fn name_var(&self, var: &str) -> Option<String> {
+        let data = std::fs::read(self.dir.join(format!("{var}-{VENDOR_GUID}"))).ok()?;
         let name = data.get(4..)?;
         let end = name.iter().position(|&c| c == 0).unwrap_or(name.len());
         Some(String::from_utf8_lossy(&name[..end]).into_owned())

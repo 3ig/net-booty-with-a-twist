@@ -30,7 +30,7 @@ from flask import Flask, jsonify, redirect, request, send_from_directory, sessio
 from waitress import create_server
 
 from .power import WOL_PORT, Monitor, make_pinger
-from .store import StateError, Store
+from .store import LAST_BOOTED, StateError, Store
 
 SESSION_SECS = 12 * 3600
 COOKIE = "netbooty_session"
@@ -87,6 +87,8 @@ def power_summary(p: dict, pc: dict) -> str:
             parts = ["● On"]
             if p["running"] is None:
                 parts.append("running: unknown (did not ask the server this boot)")
+            elif p["running"] == LAST_BOOTED:
+                parts.append(f"probably running what it booted before (asked at boot {ago(p['asked_at'])})")
             elif p["running"]:
                 parts.append(f"probably running {p['running']} (asked at boot {ago(p['asked_at'])})")
             else:

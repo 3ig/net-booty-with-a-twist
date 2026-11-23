@@ -98,6 +98,7 @@ def test_server_chooses_the_target(scenario, server):
 def test_no_preference_boots_default(scenario, server):
     s, cid = paired(scenario, server)
     approve(server, cid)
+    server.cli("set", "pc", "none")
     r = boot(s)
     assert r.has(": no preference")
     assert r.has("decision=default target=beta")
@@ -162,6 +163,21 @@ def test_menu_pick_beats_server(scenario, server):
     server.cli("set", "pc", "alpha")
     r = boot(s, keys=[("Automatic (server: alpha)", "2")])
     assert r.has("decision=menu target=beta")
+
+
+def test_last_booted(scenario, server):
+    s, cid = paired(scenario, server, "--menu", "always", "--menu-timeout", "10")
+    approve(server, cid)  # a new PC boots what it booted last
+    r = boot(s)
+    assert r.has(": last booted")
+    assert r.has("none is recorded yet")
+    assert r.has("decision=default target=beta")
+    time.sleep(21)  # NetBooty's reset-loop guard
+    # The menu shows what "last booted" means here; a menu pick is remembered too.
+    r = boot(s, keys=[("Automatic (server: beta, last booted)", "1")])
+    assert r.has("decision=menu target=alpha")
+    time.sleep(21)
+    assert boot(s).has("decision=network target=alpha (last booted)")
 
 
 def test_once_is_used_once(scenario, server):

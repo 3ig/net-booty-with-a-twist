@@ -22,6 +22,9 @@ pub const VAR_NEXT: &str = "NetBootyNext";
 pub const VAR_STAMP: &str = "NetBootyStamp";
 /// Outcome of the last network step (ASCII), readable from the OS.
 pub const VAR_NET_STATUS: &str = "NetBootyNetStatus";
+/// Target NetBooty last started: NUL-padded name (16 bytes), for the
+/// server's "last booted" choice.
+pub const VAR_LAST: &str = "NetBootyLast";
 
 /// Seconds within which re-entering NetBooty after it set BootNext means the
 /// firmware did not honor BootNext.

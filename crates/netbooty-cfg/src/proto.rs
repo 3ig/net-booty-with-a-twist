@@ -4,7 +4,10 @@
 //!   optionally unicast: `"NBTY1" ‖ client_id[16] ‖ nonce[16]`.
 //! - **Reply** (80 bytes) from the server: `target[16] ‖ signature[64]`, where
 //!   the Ed25519 signature covers `"NBTY1-resp" ‖ client_id ‖ nonce ‖ target`.
-//!   `target` is a NUL-padded name; all zeros means "no preference".
+//!   `target` is a NUL-padded name; all zeros means "no preference", and
+//!   [`LAST_BOOTED`] means "whatever this PC last booted" (NetBooty
+//!   remembers that itself). It is not a valid target name, so selectors
+//!   that predate it reject the reply and boot their default.
 //! - **Announce**, sent by `netbooty-setup pair --announce` so a PC shows up
 //!   for approval with its name and targets before it ever boots NetBooty:
 //!   `"NBTYA" ‖ client_id[16] ‖ len ‖ hostname ‖ count ‖ name[16]*count`.
@@ -31,6 +34,9 @@ pub const MAX_HOSTNAME: usize = 63;
 pub const DISCOVER: &[u8; 6] = b"NBTYD1";
 pub const OFFER_MAGIC: &[u8; 6] = b"NBTYP1";
 const MAX_OFFER: usize = 512;
+/// The server's choice "boot what this PC booted last time", as stored in
+/// the server's state and sent in a reply's target field.
+pub const LAST_BOOTED: &str = "@last";
 
 /// A server's answer to [`DISCOVER`].
 pub fn offer(pairing_code: &str) -> Vec<u8> {
@@ -69,6 +75,13 @@ pub fn parse_request(b: &[u8]) -> Option<([u8; 16], [u8; 16])> {
 pub enum Reply {
     NoPreference,
     Target(String),
+    LastBooted,
+}
+
+fn last_booted_bytes() -> [u8; NAME_LEN] {
+    let mut b = [0u8; NAME_LEN];
+    b[..LAST_BOOTED.len()].copy_from_slice(LAST_BOOTED.as_bytes());
+    b
 }
 
 fn signed_message(client_id: &[u8; 16], nonce: &[u8; 16], target: &[u8; NAME_LEN]) -> [u8; 58] {
@@ -85,8 +98,8 @@ pub fn public_key(seed: &[u8; 32]) -> [u8; 32] {
     *KeyPair::from_seed(Seed::new(*seed)).pk
 }
 
-/// Build a signed reply. `target: None` means "no preference". `None` if the
-/// target name is invalid.
+/// Build a signed reply. `target: None` means "no preference", and
+/// [`LAST_BOOTED`] "what it booted last". `None` if the target name is invalid.
 pub fn sign_reply(
     seed: &[u8; 32],
     client_id: &[u8; 16],
@@ -94,6 +107,7 @@ pub fn sign_reply(
     target: Option<&str>,
 ) -> Option<[u8; REPLY_LEN]> {
     let t = match target {
+        Some(LAST_BOOTED) => last_booted_bytes(),
         Some(name) => name_bytes(name)?,
         None => [0; NAME_LEN],
     };
@@ -112,7 +126,8 @@ pub fn verify(reply: &[u8], client_id: &[u8; 16], nonces: &[[u8; 16]], keys: &[[
         return None;
     }
     let target: [u8; NAME_LEN] = reply[..NAME_LEN].try_into().ok()?;
-    let name = name_from_bytes(&target)?;
+    let last = target == last_booted_bytes();
+    let name = if last { "" } else { name_from_bytes(&target)? };
     let sig = Signature::from_slice(&reply[NAME_LEN..]).ok()?;
     let valid = keys.iter().any(|k| {
         let pk = PublicKey::new(*k);
@@ -121,7 +136,13 @@ pub fn verify(reply: &[u8], client_id: &[u8; 16], nonces: &[[u8; 16]], keys: &[[
     if !valid {
         return None;
     }
-    Some(if name.is_empty() { Reply::NoPreference } else { Reply::Target(String::from(name)) })
+    Some(if last {
+        Reply::LastBooted
+    } else if name.is_empty() {
+        Reply::NoPreference
+    } else {
+        Reply::Target(String::from(name))
+    })
 }
 
 /// A PC introducing itself for approval.
@@ -200,6 +221,10 @@ mod tests {
         assert_eq!(verify(&r, &CID, &[NONCE], &[pk]), Some(Reply::Target("windows".into())));
         let none = sign_reply(&SEED, &CID, &NONCE, None).unwrap();
         assert_eq!(verify(&none, &CID, &[NONCE], &[pk]), Some(Reply::NoPreference));
+        let last = sign_reply(&SEED, &CID, &NONCE, Some(LAST_BOOTED)).unwrap();
+        assert_eq!(verify(&last, &CID, &[NONCE], &[pk]), Some(Reply::LastBooted));
+        // Older selectors cannot parse it as a name, so they reject it.
+        assert_eq!(name_from_bytes(&last[..NAME_LEN]), None);
         // Any nonce sent this boot is accepted; any trusted key is accepted.
         assert!(verify(&r, &CID, &[[9; 16], NONCE], &[[0; 32], pk]).is_some());
     }

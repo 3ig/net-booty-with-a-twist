@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
 use netbooty_cfg::config::valid_name;
+use netbooty_cfg::proto::LAST_BOOTED;
 
 use store::{Client, Once, Store, hex, now};
 
@@ -60,9 +61,10 @@ enum Cmd {
     /// Approved PCs and pairing requests.
     #[command(subcommand)]
     Client(ClientCmd),
-    /// Set a PC's persistent choice (`none` = no preference).
+    /// Set a PC's persistent choice (`last` = what it booted last, `none` = no
+    /// preference).
     Set { pc: String, target: String },
-    /// Boot a target once on the PC's next boot.
+    /// Boot a target (or `last`) once on the PC's next boot.
     Next { pc: String, target: String },
     /// Show PCs, requests and what each was last told.
     Status,
@@ -185,6 +187,24 @@ fn find_request(reqs: &store::Requests, key: &str) -> Result<String> {
     }
 }
 
+/// A target given on the command line, as stored: `last` is [`LAST_BOOTED`].
+fn parse_choice(client: &Client, target: &str) -> Result<String> {
+    if target == "last" {
+        return Ok(LAST_BOOTED.into());
+    }
+    check_target(client, target)?;
+    Ok(target.into())
+}
+
+/// A stored choice or answer for people.
+fn describe(target: &str) -> &str {
+    match target {
+        LAST_BOOTED => "last booted",
+        "" => "no preference",
+        t => t,
+    }
+}
+
 fn check_target(client: &Client, target: &str) -> Result<()> {
     if !valid_name(target) {
         bail!("invalid target name {target:?}");
@@ -210,15 +230,19 @@ fn print_status(st: &Store) -> Result<()> {
         println!(
             "  {:<15} choice={:<12} {}targets={} id={}",
             c.name,
-            c.choice.as_deref().unwrap_or("(none)"),
-            once.map(|o| format!("once={} ", o.target)).unwrap_or_default(),
+            c.choice.as_deref().map_or("(none)", describe),
+            once.map(|o| format!("once={} ", describe(&o.target))).unwrap_or_default(),
             c.targets.join(","),
             &id[..12],
         );
         if let Some(s) = s {
             let ago = now().saturating_sub(s.last_seen);
-            let ans = if s.last_answer.is_empty() { "no preference" } else { &s.last_answer };
-            println!("  {:<15} last asked {ago}s ago from {}, answered {ans}", "", s.from);
+            println!(
+                "  {:<15} last asked {ago}s ago from {}, answered {}",
+                "",
+                s.from,
+                describe(&s.last_answer)
+            );
         }
     }
     println!("Pairing requests:");
@@ -300,7 +324,7 @@ fn main() -> Result<()> {
                         Some(t) => parse_targets(&t)?,
                         None => r.targets.clone(),
                     };
-                    state.clients.insert(id, Client { name: name.clone(), targets, ..Client::default() });
+                    state.clients.insert(id, Client::new(name.clone(), targets));
                     println!("approved {name}");
                 }
                 ClientCmd::Add { client_id, name, targets } => {
@@ -308,7 +332,7 @@ fn main() -> Result<()> {
                         .map(|b| hex(&b))
                         .context("client ID must be 32 hex digits")?;
                     let targets = targets.as_deref().map(parse_targets).transpose()?.unwrap_or_default();
-                    state.clients.insert(id, Client { name: name.clone(), targets, ..Client::default() });
+                    state.clients.insert(id, Client::new(name.clone(), targets));
                     println!("added {name}");
                 }
                 ClientCmd::Rm { pc } => {
@@ -328,24 +352,19 @@ fn main() -> Result<()> {
             let mut state = st.state()?;
             let id = find_pc(&state, &pc)?;
             let c = state.clients.get_mut(&id).unwrap();
-            c.choice = if target == "none" {
-                None
-            } else {
-                check_target(c, &target)?;
-                Some(target.clone())
-            };
-            println!("{}: {}", c.name, c.choice.as_deref().unwrap_or("no preference"));
+            c.choice = if target == "none" { None } else { Some(parse_choice(c, &target)?) };
+            println!("{}: {}", c.name, describe(c.choice.as_deref().unwrap_or("")));
             st.save_state(&state)?;
         }
         Cmd::Next { pc, target } => {
             let mut state = st.state()?;
             let id = find_pc(&state, &pc)?;
             let c = state.clients.get_mut(&id).unwrap();
-            check_target(c, &target)?;
+            let target = parse_choice(c, &target)?;
             let mut nonce = [0u8; 8];
             getrandom::fill(&mut nonce).map_err(|e| anyhow::anyhow!("getrandom: {e}"))?;
-            c.once = Some(Once { id: hex(&nonce), target: target.clone() });
-            println!("{} boots {target} once on its next boot", c.name);
+            println!("{} boots {} once on its next boot", c.name, describe(&target));
+            c.once = Some(Once { id: hex(&nonce), target });
             st.save_state(&state)?;
         }
         Cmd::Status => print_status(&st)?,
