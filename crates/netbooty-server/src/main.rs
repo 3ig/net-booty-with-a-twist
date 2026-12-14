@@ -1,12 +1,18 @@
-//! NetBooty boot server: answers NetBooty's requests on the LAN with signed
-//! replies naming the OS each approved PC should boot. It is the only holder
-//! of the private key; the web app only edits the state file.
+//! NetBooty server: answers NetBooty's requests on the LAN with signed
+//! replies naming the OS each approved PC should boot, talks to the agents,
+//! and serves the web page and the JSON API. `serve` runs all of it in one
+//! process; the other commands edit the state files.
 
+mod edit;
+mod power;
 mod serve;
 mod store;
+mod web;
 
-use std::net::{Ipv4Addr, UdpSocket};
+use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
@@ -21,8 +27,36 @@ struct Cli {
     /// Data directory (key/ and state/ live here).
     #[arg(long, env = "NETBOOTY_DATA", default_value = "/var/lib/netbooty", global = true)]
     data: PathBuf,
+    /// When started as root: the `uid:gid` to continue as (the container
+    /// sets it). `serve` first takes ownership of the data directory and
+    /// opens the socket it pings PCs with.
+    #[arg(long, env = "NETBOOTY_USER", global = true)]
+    user: Option<String>,
     #[command(subcommand)]
     cmd: Cmd,
+}
+
+#[derive(Args, Clone)]
+struct Web {
+    /// Do not serve the web page and API (responder only).
+    #[arg(long)]
+    no_web: bool,
+    #[arg(long, env = "NETBOOTY_WEB_BIND", default_value = "0.0.0.0")]
+    web_bind: Ipv4Addr,
+    #[arg(long, env = "NETBOOTY_WEB_PORT", default_value_t = 8470)]
+    web_port: u16,
+    /// Login password (a random one is generated and printed if unset).
+    #[arg(long, env = "NETBOOTY_PASSWORD", hide_env_values = true)]
+    password: Option<String>,
+    /// Bearer token for the JSON API (the API also accepts a login session).
+    #[arg(long, env = "NETBOOTY_API_TOKEN", hide_env_values = true)]
+    api_token: Option<String>,
+    /// How often each PC is pinged for its power status, in seconds.
+    #[arg(long, env = "NETBOOTY_PING_SECS", default_value_t = 15.0)]
+    ping_secs: f64,
+    /// Where Wake-on-LAN packets go: an address, optionally with `:port`.
+    #[arg(long, env = "NETBOOTY_WOL_ADDR", default_value = "255.255.255.255")]
+    wol_addr: String,
 }
 
 #[derive(Args, Clone)]
@@ -37,12 +71,14 @@ struct Net {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Run the responder (creates a key on first start).
+    /// Run the server: the responder and the web page (creates a key on first start).
     Serve {
         #[command(flatten)]
         net: Net,
         #[arg(long, env = "NETBOOTY_BIND", default_value = "0.0.0.0")]
         bind: Ipv4Addr,
+        #[command(flatten)]
+        web: Web,
     },
     /// Create the signing key; `--next` starts a rotation, `--promote` finishes it.
     Keygen {
@@ -66,9 +102,15 @@ enum Cmd {
     Set { pc: String, target: String },
     /// Boot a target (or `last`) once on the PC's next boot.
     Next { pc: String, target: String },
+    /// Tell a PC's agent to restart the PC.
+    Restart { pc: String },
+    /// Tell a PC's agent to power the PC off.
+    Off { pc: String },
     /// Show PCs, requests and what each was last told.
     Status,
 }
+
+use edit::COMMAND_SECS;
 
 #[derive(Subcommand)]
 enum ClientCmd {
@@ -244,6 +286,17 @@ fn print_status(st: &Store) -> Result<()> {
                 describe(&s.last_answer)
             );
         }
+        if let Some(a) = s.and_then(|s| s.agent.as_ref()) {
+            println!(
+                "  {:<15} agent {}s ago from {}: {}{}{}",
+                "",
+                now().saturating_sub(a.seen),
+                a.from,
+                if a.os.is_empty() { "running" } else { &a.os },
+                if a.target.is_empty() { String::new() } else { format!(" ({})", a.target) },
+                if a.trusted { "" } else { " [key not accepted]" },
+            );
+        }
     }
     println!("Pairing requests:");
     if reqs.requests.is_empty() {
@@ -265,11 +318,98 @@ fn print_status(st: &Store) -> Result<()> {
     Ok(())
 }
 
+/// Give up root for the `uid:gid` in `user`, if we are root. `own_data`:
+/// first hand the data directory to that user (also takes over volumes of
+/// the former two-user layout) and close the key to everyone else.
+#[cfg(unix)]
+fn drop_root(user: Option<&str>, data: &std::path::Path, own_data: bool) -> Result<()> {
+    use std::os::unix::fs::{PermissionsExt, chown};
+    // SAFETY: geteuid has no preconditions.
+    if unsafe { libc::geteuid() } != 0 {
+        return Ok(());
+    }
+    let Some(user) = user else {
+        return Ok(());
+    };
+    let ids = user.split_once(':').and_then(|(u, g)| Some((u.parse::<u32>().ok()?, g.parse::<u32>().ok()?)));
+    let (uid, gid) = ids.with_context(|| format!("NETBOOTY_USER must be uid:gid, not {user:?}"))?;
+    if own_data {
+        for (dir, dir_mode, file_mode) in [("key", 0o700, 0o600), ("state", 0o755, 0o644)] {
+            let dir = data.join(dir);
+            std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+            chown(&dir, Some(uid), Some(gid))?;
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(dir_mode))?;
+            for f in std::fs::read_dir(&dir)?.flatten().filter(|f| f.path().is_file()) {
+                chown(f.path(), Some(uid), Some(gid))?;
+                std::fs::set_permissions(f.path(), std::fs::Permissions::from_mode(file_mode))?;
+            }
+        }
+    }
+    // SAFETY: plain system calls on integers; each result is checked, and
+    // the group is changed first because root is needed for it.
+    let ok = unsafe {
+        libc::setgroups(0, std::ptr::null()) == 0 && libc::setgid(gid) == 0 && libc::setuid(uid) == 0
+    };
+    if !ok {
+        bail!("could not switch to user {user}: {}", std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn drop_root(_user: Option<&str>, _data: &std::path::Path, _own_data: bool) -> Result<()> {
+    Ok(())
+}
+
+fn wol_addr(s: &str) -> Result<SocketAddr> {
+    let (host, port) = match s.split_once(':') {
+        Some((h, p)) => (h, p.parse().with_context(|| format!("bad port in {s:?}"))?),
+        None => (s, power::WOL_PORT),
+    };
+    let host: Ipv4Addr = host.parse().with_context(|| format!("bad address {s:?}"))?;
+    Ok(SocketAddr::from((host, port)))
+}
+
+/// Start the web page, the API and the power monitor on their own threads.
+fn start_web(st: &Store, web: Web, pinger: Option<power::Pinger>) -> Result<()> {
+    let password = match web.password.filter(|p| !p.is_empty()) {
+        Some(p) => p,
+        None => {
+            let p = edit::token_hex(9);
+            println!("NETBOOTY_PASSWORD is not set; generated password for this run: {p}");
+            p
+        }
+    };
+    let mut monitor = power::Monitor::new(pinger);
+    monitor.wol_addr = wol_addr(&web.wol_addr)?;
+    let app = Arc::new(web::App::new(
+        Store::new(&st.data),
+        monitor,
+        password,
+        web.api_token.filter(|t| !t.is_empty()),
+    ));
+    let addr = web::serve(app.clone(), SocketAddr::from((web.web_bind, web.web_port)))?;
+    println!("web page on http://{addr}");
+    let interval = Duration::from_secs_f64(web.ping_secs.max(1.0));
+    std::thread::spawn(move || web::monitor_loop(&app, interval));
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
     let st = Store::new(&cli.data);
+    let serving = matches!(cli.cmd, Cmd::Serve { .. });
+    // The socket for pinging PCs needs root, so it is opened before root is given up.
+    let pinger = if serving {
+        power::Pinger::open().map_err(|e| eprintln!("no ICMP socket for pinging PCs: {e}")).ok()
+    } else {
+        None
+    };
+    drop_root(cli.user.as_deref(), &cli.data, serving)?;
     match cli.cmd {
-        Cmd::Serve { net, bind } => {
+        Cmd::Serve { net, bind, web } => {
+            // As the first process of a container, a signal without a handler is ignored.
+            ctrlc::set_handler(|| std::process::exit(0)).context("installing the signal handler")?;
             if st.seed("current")?.is_none() {
                 st.write_seed("current", &random_seed()?)?;
                 println!("created a new signing key");
@@ -281,6 +421,9 @@ fn main() -> Result<()> {
             let public = st.publish(net.port, ip, configured)?;
             println!("fingerprint {}", public.fingerprints.join(" / "));
             println!("pairing code: {}", public.pairing_code);
+            if !web.no_web {
+                start_web(&st, web, pinger)?;
+            }
             serve::serve(&st, bind, net.port, &public.pairing_code)?;
         }
         Cmd::Keygen { next, promote, net } => {
@@ -365,6 +508,28 @@ fn main() -> Result<()> {
             getrandom::fill(&mut nonce).map_err(|e| anyhow::anyhow!("getrandom: {e}"))?;
             println!("{} boots {} once on its next boot", c.name, describe(&target));
             c.once = Some(Once { id: hex(&nonce), target });
+            st.save_state(&state)?;
+        }
+        cmd @ (Cmd::Restart { .. } | Cmd::Off { .. }) => {
+            let (pc, action) = match cmd {
+                Cmd::Restart { pc } => (pc, "restart"),
+                Cmd::Off { pc } => (pc, "poweroff"),
+                _ => unreachable!(),
+            };
+            let mut state = st.state()?;
+            let id = find_pc(&state, &pc)?;
+            let c = state.clients.get_mut(&id).unwrap();
+            if c.agent_keys.is_empty() {
+                bail!("{} has no agent (install netbooty-agent on it)", c.name);
+            }
+            let mut nonce = [0u8; 8];
+            getrandom::fill(&mut nonce).map_err(|e| anyhow::anyhow!("getrandom: {e}"))?;
+            c.command = Some(store::Command {
+                id: hex(&nonce),
+                action: action.into(),
+                expires: now() + COMMAND_SECS,
+            });
+            println!("{}: {action} queued for its agent ({COMMAND_SECS} s)", c.name);
             st.save_state(&state)?;
         }
         Cmd::Status => print_status(&st)?,

@@ -3,7 +3,7 @@ name = "netbooty-server"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "NetBooty boot server: answers NetBooty's signed requests on the LAN"
+description = "NetBooty server: answers the boot app and the agents on the LAN, and serves the web page and API"
 
 [dependencies]
 netbooty-cfg.workspace = true
@@ -12,3 +12,9 @@ clap = { version = "4.6", features = ["derive", "env"] }
 getrandom = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+socket2 = { version = "0.6", features = ["all"] }
+tiny_http = "0.12"
+ctrlc = { version = "3", features = ["termination"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

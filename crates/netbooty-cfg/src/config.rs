@@ -49,6 +49,9 @@ const T_HOTKEY: usize = 16;
 const T_MATCH: usize = 17;
 const T_HINT: usize = 18;
 const T_PART_SIG_TYPE: usize = 20;
+/// 0 = `BootNext` + reset, 1 = start directly. Zero in sections written
+/// before this existed, and ignored by boot apps older than it.
+const T_START: usize = 21;
 const T_PART_SIG: usize = 24;
 const T_DESC: usize = 40;
 const T_PATH: usize = 100;
@@ -111,6 +114,20 @@ pub struct PartitionSig {
     pub sig: [u8; 16],
 }
 
+/// How the boot app starts a target.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Start {
+    /// Set `BootNext` and reset: the firmware starts the target's own boot
+    /// entry, exactly as without NetBooty (one more POST).
+    #[default]
+    Reset,
+    /// Load and start the target's loader from the boot app: no second
+    /// POST. The target then sees NetBooty's entry in `BootCurrent`, and
+    /// TPM PCR 4 includes NetBooty, which a BitLocker-protected Windows
+    /// answers with its recovery screen.
+    Direct,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Target {
     pub name: String,
@@ -120,6 +137,7 @@ pub struct Target {
     pub partition: Option<PartitionSig>,
     pub description: String,
     pub loader_path: String,
+    pub start: Start,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -291,6 +309,7 @@ impl Config {
                 }),
                 description: rd_str(&t[T_DESC..T_DESC + DESC_LEN])?,
                 loader_path: rd_str(&t[T_PATH..T_PATH + PATH_LEN - 4])?,
+                start: if t[T_START] == 1 { Start::Direct } else { Start::Reset },
             });
         }
 
@@ -374,6 +393,7 @@ impl Config {
                 tb[T_PART_SIG_TYPE] = p.sig_type;
                 tb[T_PART_SIG..T_PART_SIG + 16].copy_from_slice(&p.sig);
             }
+            tb[T_START] = (t.start == Start::Direct) as u8;
             wr_str(&mut tb[T_DESC..T_DESC + DESC_LEN], &t.description)?;
             wr_str(&mut tb[T_PATH..T_PATH + PATH_LEN - 4], &t.loader_path)?;
         }
@@ -412,6 +432,7 @@ mod tests {
                     partition: Some(PartitionSig { sig_type: 2, sig: [3; 16] }),
                     description: String::new(),
                     loader_path: "\\EFI\\Microsoft\\Boot\\bootmgfw.efi".to_string(),
+                    start: Start::Reset,
                 },
                 Target {
                     name: "linux".to_string(),
@@ -421,6 +442,7 @@ mod tests {
                     partition: None,
                     description: "ubuntu".to_string(),
                     loader_path: String::new(),
+                    start: Start::Direct,
                 },
             ],
         }
@@ -430,6 +452,19 @@ mod tests {
     fn round_trip() {
         let c = sample();
         assert_eq!(Config::decode(&c.encode().unwrap()).unwrap(), c);
+    }
+
+    #[test]
+    fn start_is_per_target_and_absent_means_reset() {
+        let cfg = sample();
+        assert_eq!(cfg.targets.iter().map(|t| t.start).collect::<Vec<_>>(), [Start::Reset, Start::Direct]);
+        let mut raw = cfg.encode().unwrap();
+        assert_eq!(Config::decode(&raw).unwrap(), cfg);
+        // A section written before the setting existed has zero there.
+        let second = O_TARGETS + TARGET_SIZE + T_START;
+        assert_eq!((raw[O_TARGETS + T_START], raw[second]), (0, 1));
+        raw[second] = 0;
+        assert!(Config::decode(&raw).unwrap().targets.iter().all(|t| t.start == Start::Reset));
     }
 
     #[test]

@@ -5,11 +5,11 @@ services:
     build:
       context: ..
       dockerfile: server/Dockerfile
-    # Pulled if present (scripts/push-server.sh publishes it), otherwise built.
-    image: ghcr.io/asszackwards/netbooty-server:latest
+    # Built here by `docker compose up -d --build`.
+    image: netbooty-server:local
     # Host networking: PCs find the server by broadcast (Docker's port
     # publishing does not forward broadcasts), Wake-on-LAN packets must reach
-    # the LAN, and the web app learns PCs' MAC addresses from the host's ARP
+    # the LAN, and the server learns PCs' MAC addresses from the host's ARP
     # table. Listens on UDP 47000 and TCP 8470.
     network_mode: host
     restart: unless-stopped
@@ -24,7 +24,7 @@ services:
       # the wrong interface, or "none" to rely on broadcast only.
       # NETBOOTY_ADVERTISE_IP: "10.10.0.5"
     volumes:
-      - netbooty-key:/data/key        # the private key: readable by the responder user only
+      - netbooty-key:/data/key        # the private key: readable by the server's user only
       - netbooty-state:/data/state
 
 volumes:

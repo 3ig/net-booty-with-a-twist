@@ -3,7 +3,7 @@
 
 use anyhow::{Context, Result, bail};
 use netbooty_cfg::config::{
-    Config, Fallback, MatchFlags, MenuMode, NAME_LEN, PartitionSig, ResetKind, Target, valid_name,
+    Config, Fallback, MatchFlags, MenuMode, NAME_LEN, PartitionSig, ResetKind, Start, Target, valid_name,
 };
 use netbooty_cfg::loadopt::{LoadOption, matches};
 
@@ -62,8 +62,10 @@ pub fn parse_target(
         partition: None,
         description: String::new(),
         loader_path: String::new(),
+        start: Start::Reset,
     };
     let (mut auto_part, mut auto_hint) = (false, false);
+    let mut forced = false;
     for kv in spec.split(',') {
         let (k, v) = kv.split_once('=').with_context(|| format!("bad target field {kv:?}"))?;
         match k {
@@ -90,11 +92,26 @@ pub fn parse_target(
                     bail!("key must be one character");
                 }
             }
+            "start" => {
+                (t.start, forced) = match v {
+                    "reset" => (Start::Reset, false),
+                    "direct" => (Start::Direct, false),
+                    "direct!" => (Start::Direct, true),
+                    _ => bail!("start must be reset or direct, not {v:?}"),
+                }
+            }
             _ => bail!("unknown target field {k:?}"),
         }
     }
     if !valid_name(&t.name) {
         bail!("target name {:?} must be 1-15 chars of [A-Za-z0-9._-]", t.name);
+    }
+    if t.start == Start::Direct && !forced && t.loader_path.to_ascii_lowercase().ends_with("bootmgfw.efi") {
+        bail!(
+            "target {}: start=direct is refused for Windows Boot Manager: started from NetBooty, a Windows with \
+             BitLocker asks for its recovery key. Leave it at start=reset, or write start=direct! if BitLocker is off.",
+            t.name
+        );
     }
     if !t.matching.any() {
         bail!("target {}: give at least one of path=, desc=, part=", t.name);
@@ -250,6 +267,9 @@ pub fn print_config(c: &Config) {
         if let Some(k) = t.hotkey {
             rules.push(format!("key={k}"));
         }
+        if t.start == Start::Direct {
+            rules.push("start=direct".into());
+        }
         println!("target {:<15} {}", t.name, rules.join(" "));
     }
 }
@@ -340,6 +360,25 @@ mod tests {
         for x in &d {
             parse_target(&x.spec, &mut None, &store).unwrap();
         }
+    }
+
+    #[test]
+    fn start_field() {
+        let store = Store::new(Some("/nonexistent".into()));
+        let parse = |spec: &str| parse_target(spec, &mut None, &store);
+        assert_eq!(parse("name=linux,path=\\EFI\\LIMINE\\LIMINE_X64.EFI").unwrap().start, Start::Reset);
+        assert_eq!(
+            parse("name=linux,path=/EFI/LIMINE/LIMINE_X64.EFI,start=direct").unwrap().start,
+            Start::Direct
+        );
+        assert_eq!(parse("name=linux,path=/EFI/a.efi,start=reset").unwrap().start, Start::Reset);
+        assert!(parse("name=linux,path=/EFI/a.efi,start=fast").is_err());
+        // Windows Boot Manager only when insisted on: BitLocker.
+        let windows = "name=windows,path=\\EFI\\Microsoft\\Boot\\bootmgfw.efi";
+        assert_eq!(parse(windows).unwrap().start, Start::Reset);
+        let refused = parse(&format!("{windows},start=direct")).unwrap_err().to_string();
+        assert!(refused.contains("BitLocker"), "{refused}");
+        assert_eq!(parse(&format!("{windows},start=direct!")).unwrap().start, Start::Direct);
     }
 
     #[test]

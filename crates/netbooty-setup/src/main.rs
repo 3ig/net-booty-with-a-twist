@@ -34,7 +34,7 @@ struct Cli {
 /// Configuration written into the `.nbtycfg` section.
 #[derive(Args)]
 struct ConfigArgs {
-    /// Target spec: name=<n>[,path=<loader path>][,desc=<text>][,part=<guid>|auto][,hint=<hex>|auto][,key=<c>].
+    /// Target spec: name=<n>[,path=<loader path>][,desc=<text>][,part=<guid>|auto][,hint=<hex>|auto][,key=<c>][,start=reset|direct]. start=direct: the boot app starts the loader itself instead of resetting into it (faster; not for a Windows with BitLocker).
     /// `auto` fills the value from the matching Boot#### entry on this machine.
     #[arg(long = "target")]
     targets: Vec<String>,

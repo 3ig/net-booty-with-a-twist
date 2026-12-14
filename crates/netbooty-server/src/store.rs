@@ -1,18 +1,19 @@
-//! On-disk layout and the JSON contract shared with the web app.
+//! On-disk layout: the server's key and its state, as JSON files.
 //!
 //! ```text
-//! <data>/key/current.seed   private Ed25519 seed (hex), responder only
+//! <data>/key/current.seed   private Ed25519 seed (hex)
 //! <data>/key/next.seed      next seed during a key rotation
 //! <data>/state/public.json  public keys, fingerprints, pairing code      written by: responder
-//! <data>/state/state.json   approved PCs, choices, one-shots, dismissed  written by: web app / CLI
+//! <data>/state/state.json   approved PCs, choices, one-shots, dismissed  written by: web page / API / CLI
 //! <data>/state/requests.json  pending pairing requests                  written by: responder
 //! <data>/state/status.json  last seen / last answer / one-shot use       written by: responder
 //! ```
 //!
 //! Every file has `"version": 1` and is replaced atomically (temp file +
-//! rename), and each file has a single writer, so the two never overwrite
-//! each other's updates. The responder and the web app run as different
-//! users: only the responder can read `<data>/key`.
+//! rename). The responder (UDP) and the web part run in one process but
+//! each file still has one writer, so `netbooty-server` commands run next
+//! to a running server never lose an update of the responder's, and the
+//! other way round.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -54,9 +55,31 @@ pub struct Client {
     pub choice: Option<String>,
     #[serde(default)]
     pub once: Option<Once>,
-    /// For Wake-on-LAN; learned and edited by the web app.
+    /// For Wake-on-LAN; learned and edited by the web part.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mac: Option<String>,
+    /// Address to ping for a PC that has never asked the server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ip: Option<String>,
+    /// Public keys (hex) of the agents trusted for this PC: one per
+    /// installed OS. Pinned by the web part.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agent_keys: Vec<String>,
+    /// Restart or power off, waiting for the agent to fetch it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<Command>,
+}
+
+/// A command for a PC's agent, written by the web part / CLI.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Command {
+    /// 16 hex digits; changes with every new command so it runs once.
+    pub id: String,
+    /// `restart` or `poweroff`.
+    pub action: String,
+    /// Unix time after which it is no longer handed out, so a PC that was
+    /// off does not restart when it comes back.
+    pub expires: u64,
 }
 
 impl Client {
@@ -67,7 +90,7 @@ impl Client {
     }
 }
 
-/// Written by the web app / CLI.
+/// Written by the web part / CLI.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
     pub version: u32,
@@ -124,6 +147,27 @@ pub struct ClientStatus {
     pub last_answer: String,
     #[serde(default)]
     pub once_served: Option<Served>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<AgentStatus>,
+}
+
+/// The last fresh heartbeat of a PC's agent.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentStatus {
+    pub seen: u64,
+    pub from: String,
+    /// The key it signed with (hex), and whether the PC's `agent_keys` has it.
+    pub key: String,
+    pub trusted: bool,
+    /// Boot target the running OS is ("" without the boot app).
+    pub target: String,
+    pub os: String,
+    pub hostname: String,
+    pub shutting_down: bool,
+    pub keeps_order: bool,
+    /// ID of the last command it carried out ("" for none); only recorded
+    /// from a trusted key.
+    pub done: String,
 }
 
 /// Written by the responder.
@@ -147,7 +191,7 @@ pub struct Public {
     pub port: u16,
     pub server_ip: Option<String>,
     /// The address was set explicitly (NETBOOTY_ADVERTISE_IP), not detected;
-    /// the web app then never replaces it with the address it was reached at.
+    /// the web page then never replaces it with the address it was reached at.
     #[serde(default)]
     pub server_ip_configured: bool,
     pub keys: Vec<String>,
@@ -280,6 +324,18 @@ impl Store {
         Ok(public)
     }
 
+    /// What `publish` last wrote, if anything.
+    pub fn public(&self) -> Result<Option<Public>> {
+        let path = self.state_path("public.json");
+        match fs::read(&path) {
+            Ok(b) => {
+                serde_json::from_slice(&b).map(Some).with_context(|| format!("parsing {}", path.display()))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+        }
+    }
+
     pub fn state(&self) -> Result<State> {
         read_json(&self.state_path("state.json"))
     }
@@ -335,7 +391,7 @@ mod tests {
             targets: vec!["windows".into(), "linux".into()],
             choice: choice.map(String::from),
             once: once.map(|(id, t)| Once { id: id.into(), target: t.into() }),
-            mac: None,
+            ..Client::default()
         }
     }
 
@@ -394,7 +450,15 @@ mod tests {
         assert_eq!(s.clients["ab"].mac.as_deref(), Some("aa:bb:cc:dd:ee:ff"));
         let back = serde_json::to_string(&s).unwrap();
         assert!(back.contains("\"mac\":\"aa:bb:cc:dd:ee:ff\""));
-        // Without a MAC the field is left out, as before.
-        assert!(!serde_json::to_string(&client(None, None)).unwrap().contains("mac"));
+        // Without a MAC the field is left out, as before; so are the agent's.
+        let plain = serde_json::to_string(&client(None, None)).unwrap();
+        assert!(!plain.contains("mac") && !plain.contains("agent") && !plain.contains("command"));
+        let json = r#"{"version": 1, "clients": {"ab": {"name": "nas", "mac": "aa:bb:cc:dd:ee:ff",
+            "ip": "10.0.0.9", "agent_keys": ["0a"], "command": {"id": "01", "action": "restart", "expires": 5}}}}"#;
+        let s: State = serde_json::from_str(json).unwrap();
+        let back: State = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back, s);
+        assert_eq!(back.clients["ab"].command.as_ref().unwrap().action, "restart");
+        assert_eq!(back.clients["ab"].ip.as_deref(), Some("10.0.0.9"));
     }
 }

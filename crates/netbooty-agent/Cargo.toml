@@ -1,0 +1,19 @@
+[package]
+name = "netbooty-agent"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "NetBooty agent: reports the running OS to the boot server and restarts or powers off the PC when told"
+
+[dependencies]
+netbooty-cfg.workspace = true
+anyhow = "1"
+clap = { version = "4.6", features = ["derive"] }
+ctrlc = { version = "3", features = ["termination"] }
+getrandom = "0.4"
+serde = { version = "1", features = ["derive"] }
+toml = "1.1"
+
+[target.'cfg(windows)'.dependencies]
+windows-service = "0.8"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Threading", "Win32_System_WindowsProgramming"] }

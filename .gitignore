@@ -6,3 +6,6 @@ __pycache__/
 *.key
 server/.env
 server/data/
+
+# The owner's working notes (private network details); not published.
+/notes/

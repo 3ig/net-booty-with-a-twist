@@ -79,22 +79,22 @@ def stack():
         s.compose("down", "-v", check=False)
 
 
-def test_image_is_small_and_services_run_unprivileged(stack):
+def test_image_is_small_and_the_server_runs_unprivileged(stack):
     info = json.loads(subprocess.run(["docker", "image", "inspect", "netbooty-server"], capture_output=True,
                                      text=True, check=True).stdout)[0]
-    assert info["Size"] < 130e6, info["Size"]
-    # Only the launcher runs as root. (busybox ps cuts user names at 8 characters.)
+    assert info["Size"] < 40e6, info["Size"]
+    # It starts as root and continues as its own user.
     ps = stack.compose("exec", "-T", "netbooty", "ps", "-o", "user,args").stdout
     user = {line.split()[-1]: line.split()[0] for line in ps.splitlines()}
-    assert user["serve"] == "responde" and user["netbooty_web"] == "web", ps
+    assert user["serve"] == "netbooty", ps
 
 
-def test_only_the_responder_can_read_the_key(stack):
-    r = stack.compose("exec", "-T", "-u", "web", "netbooty", "cat", "/data/key/current.seed", check=False)
+def test_only_the_server_can_read_the_key(stack):
+    r = stack.compose("exec", "-T", "-u", "nobody", "netbooty", "cat", "/data/key/current.seed", check=False)
     assert r.returncode != 0
-    r = stack.compose("exec", "-T", "-u", "web", "netbooty", "ls", "/data/state")
+    r = stack.compose("exec", "-T", "-u", "nobody", "netbooty", "ls", "/data/state")
     assert "state.json" in r.stdout or "public.json" in r.stdout
-    # The CLI runs as the responder (through the wrapper), so it can.
+    # The CLI switches to the server's user, so it can.
     code = stack.responder("pair", "--port", str(stack.udp), "--advertise-ip", "none")
     assert code.startswith("netbooty-pair:")
 
@@ -108,7 +108,7 @@ def test_pair_approve_choose_through_the_containers(scenario, stack):
     s = scenario.prepare("--default", "beta", "--pair", code)
     cid = client_id(s.a.files[NB])
 
-    # First boot: unknown PC -> pairing request in the web app, default boot.
+    # First boot: unknown PC -> pairing request on the web page, default boot.
     r = boot(s)
     assert r.has("network: no reply") and r.target() == "beta"
     reqs = stack.api("GET", "/api/state")["requests"]

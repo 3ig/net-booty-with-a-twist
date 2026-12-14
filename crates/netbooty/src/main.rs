@@ -1,8 +1,9 @@
 //! NetBooty: a pre-boot next-boot selector.
 //!
-//! Decides which boot target to start, sets `BootNext` and resets, so the
-//! firmware launches the target's own boot entry after a clean reset. It never
-//! loads an OS itself unless the opt-in chainload fallback is configured.
+//! Decides which boot target to start. By default it sets `BootNext` and
+//! resets, so the firmware launches the target's own boot entry after a
+//! clean reset. A target configured with `start=direct` is loaded and
+//! started from here instead, which saves the second POST.
 #![no_main]
 #![no_std]
 
@@ -22,7 +23,7 @@ mod test_hooks;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use netbooty_cfg::config::{self, Config, Fallback, ResetKind};
+use netbooty_cfg::config::{self, Config, Fallback, ResetKind, Start};
 use netbooty_cfg::loadopt::{Resolution, resolve};
 use netbooty_cfg::proto;
 use uefi::boot::{self, LoadImageSource};
@@ -76,6 +77,9 @@ struct Resolved {
     num: u16,
     /// Full device path for chainloading, when it could be determined.
     full_path: Option<Vec<u8>>,
+    /// The entry's optional data: what the firmware would hand the loader
+    /// as its load options.
+    options: Vec<u8>,
 }
 
 /// ESP-relative path this image was loaded from, e.g. `\\EFI\\netbooty\\netbooty.efi`.
@@ -113,7 +117,7 @@ fn resolve_targets(cfg: &Config, own: Option<u16>) -> Vec<Option<Resolved>> {
                     return None;
                 }
             };
-            Some(Resolved { num, full_path })
+            Some(Resolved { num, full_path, options: opt.optional_data.clone() })
         })
         .collect()
 }
@@ -270,6 +274,37 @@ fn chainload(r: &Resolved) -> Status {
     }
 }
 
+/// Start a target's loader from here, as the firmware would start its boot
+/// entry: same device path, same load options. Returns only if that did
+/// not work: the image could not be loaded, or it came back.
+fn start_direct(name: &str, r: &Resolved) {
+    let Some(dp) = r.full_path.as_deref().and_then(|b| <&DevicePath>::try_from(b).ok()) else {
+        println!("NETBOOTY: cannot start {name} directly: no full device path");
+        return;
+    };
+    let src = LoadImageSource::FromDevicePath { device_path: dp, boot_policy: BootPolicy::ExactMatch };
+    let image = match boot::load_image(boot::image_handle(), src) {
+        Ok(h) => h,
+        Err(e) => {
+            println!("NETBOOTY: loading {name} failed: {:?}", e.status());
+            return;
+        }
+    };
+    if !r.options.is_empty() {
+        match boot::open_protocol_exclusive::<LoadedImage>(image) {
+            // SAFETY: `r.options` outlives the started image: it is only
+            // dropped after `start_image` has returned.
+            Ok(mut li) => unsafe { li.set_load_options(r.options.as_ptr(), r.options.len() as u32) },
+            Err(e) => println!("NETBOOTY: could not pass load options to {name}: {:?}", e.status()),
+        }
+    }
+    println!("NETBOOTY: target={name} -> starting Boot{:04X} directly", r.num);
+    match boot::start_image(image) {
+        Ok(()) => println!("NETBOOTY: {name} returned"),
+        Err(e) => println!("NETBOOTY: {name} returned: {:?}", e.status()),
+    }
+}
+
 fn fallback(cfg: &Config, r: Option<&Resolved>) -> Status {
     match (cfg.fallback, r) {
         (Fallback::Chainload, Some(r)) => chainload(r),
@@ -308,6 +343,11 @@ fn main() -> Status {
     let Some(r) = resolved[idx].as_ref() else { return EXIT_STATUS };
 
     last::set(&cfg.targets[idx].name);
+    if cfg.targets[idx].start == Start::Direct {
+        // The network was released when `decide` returned.
+        start_direct(&cfg.targets[idx].name, r);
+        println!("NETBOOTY: falling back to BootNext and a reset");
+    }
     guard::stamp(r.num);
     if let Err(e) = bootvars::set_boot_next(r.num) {
         println!("NETBOOTY: setting BootNext failed: {:?}", e.status());

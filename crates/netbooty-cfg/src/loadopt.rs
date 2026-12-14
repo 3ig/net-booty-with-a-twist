@@ -328,6 +328,7 @@ mod tests {
             partition: part.map(|sig| PartitionSig { sig_type: 2, sig }),
             description: desc.to_string(),
             loader_path: path.to_string(),
+            start: crate::config::Start::Reset,
         }
     }
 

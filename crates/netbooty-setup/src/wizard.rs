@@ -220,6 +220,10 @@ fn legacy_settings(store: &Store, entry: Option<u16>) -> Option<Settings> {
             if let Some(k) = t.hotkey {
                 kv.push(format!("key={k}"));
             }
+            if t.start == netbooty_cfg::config::Start::Direct {
+                // It is installed that way already, so nothing is refused.
+                kv.push("start=direct!".into());
+            }
             kv.join(",")
         })
         .collect();

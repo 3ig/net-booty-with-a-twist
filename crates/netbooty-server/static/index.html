@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>NetBooty</title>
+<link rel="icon" href="/static/favicon.svg">
+<link rel="manifest" href="/static/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/static/icon-180.png">
+<meta name="theme-color" content="#f3f4f7" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0d0f12" media="(prefers-color-scheme: dark)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="NetBooty">
+<link rel="stylesheet" href="/static/app.css">
+<script src="/static/app.js" defer></script>
+</head>
+<body>
+<header class="top">
+  <div class="bar">
+    <h1 class="brand">
+      <span class="brand-mark"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v9"/><path d="M6.3 6.8a8 8 0 1 0 11.4 0"/></svg></span>
+      <span>NetBooty</span>
+    </h1>
+    <nav class="tabs" aria-label="Sections">
+      <a href="#/" id="tab-pcs" class="tab">PCs</a>
+      <a href="#/pair" id="tab-pair" class="tab">Pair <span id="badge" class="badge" hidden></span></a>
+    </nav>
+    <form method="post" action="/logout"><button class="ghost">Log out</button></form>
+  </div>
+</header>
+<main>
+  <p id="offline" class="banner error" role="alert" hidden>Can't reach the NetBooty server. Retrying…</p>
+  <section id="page-pcs" aria-label="PCs">
+    <div class="page-head">
+      <div><h2>PCs</h2><p id="summary" class="muted" aria-live="polite">&nbsp;</p></div>
+      <button id="add-pc" type="button"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg>Add PC</button>
+    </div>
+    <div id="view-pcs" class="list"><div class="skeleton"></div></div>
+  </section>
+  <section id="view-pair" aria-label="Pair" hidden></section>
+  <noscript><p class="err">This page needs JavaScript.</p></noscript>
+</main>
+<dialog id="sheet" class="modal sheet" aria-label="Settings"><div id="sheet-body"></div></dialog>
+<div id="toasts" aria-live="polite"></div>
+</body>
+</html>
